@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+import logging
 import time
 import uuid
 
@@ -7,8 +8,22 @@ import pandas as pd
 from fastapi import FastAPI, HTTPException, Request
 
 from src.config import CAT_COLS, MODEL_PATH, NUM_COLS
+from src.db import (
+    check_db_connection,
+    get_database_url,
+    init_db,
+    log_prediction,
+    save_feedback,
+)
 from src.explainer import RiskExplainer
-from src.schemas import LoanApplication, PredictionResponse
+from src.schemas import (
+    FeedbackRequest,
+    FeedbackResponse,
+    LoanApplication,
+    PredictionResponse,
+)
+
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -24,6 +39,8 @@ async def lifespan(app: FastAPI):
     app.state.explainer = RiskExplainer(
         artifact["pipeline"], artifact["feature_names"]
     )
+    if get_database_url():
+        init_db()
     yield
 
 
@@ -47,6 +64,7 @@ def health(request: Request) -> dict:
     return {
         "status": "ok",
         "model_loaded": hasattr(request.app.state, "pipeline"),
+        "db_connected": check_db_connection(),
         "threshold": request.app.state.threshold,
         "test_metrics": request.app.state.metrics,
     }
@@ -67,15 +85,58 @@ def predict(payload: LoanApplication, request: Request) -> PredictionResponse:
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Inference failed: {exc}") from exc
 
+    request_id = str(uuid.uuid4())
+    prob_rounded = round(prob, 4)
     threshold = request.app.state.threshold
+    risk_tier = classify_risk_tier(prob, threshold)
+    decision = "REVIEW_OR_REJECT" if prob >= threshold else "APPROVE"
     latency_ms = round((time.perf_counter() - start) * 1000, 2)
 
+    try:
+        log_prediction(
+            request_id=request_id,
+            payload=row,
+            default_probability=prob_rounded,
+            risk_tier=risk_tier,
+            decision=decision,
+            threshold_used=threshold,
+            top_risk_drivers=top_drivers,
+            latency_ms=latency_ms,
+        )
+    except Exception as exc:
+        logger.warning("Failed to log prediction %s to DB: %s", request_id, exc)
+
     return PredictionResponse(
-        request_id=str(uuid.uuid4()),
-        default_probability=round(prob, 4),
-        risk_tier=classify_risk_tier(prob, threshold),
-        decision="REVIEW_OR_REJECT" if prob >= threshold else "APPROVE",
+        request_id=request_id,
+        default_probability=prob_rounded,
+        risk_tier=risk_tier,
+        decision=decision,
         threshold_used=threshold,
         top_risk_drivers=top_drivers,
         latency_ms=latency_ms,
+    )
+
+
+@app.post("/feedback", response_model=FeedbackResponse)
+def record_feedback(payload: FeedbackRequest) -> FeedbackResponse:
+    if not get_database_url():
+        raise HTTPException(
+            status_code=503, detail="Database is not configured for feedback logging."
+        )
+    try:
+        updated = save_feedback(
+            request_id=str(payload.request_id),
+            actual_default=payload.actual_default,
+            notes=payload.notes,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Database error: {exc}") from exc
+
+    if not updated:
+        raise HTTPException(status_code=404, detail="Prediction request_id not found.")
+
+    return FeedbackResponse(
+        request_id=str(payload.request_id),
+        actual_default=payload.actual_default,
+        status="recorded",
     )

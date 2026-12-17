@@ -1,6 +1,6 @@
 from typing import Literal, Optional
 from pydantic import BaseModel, Field, model_validator
-
+from uuid import UUID
 
 class LoanApplication(BaseModel):
     person_age: int = Field(..., ge=18, le=100, description="Applicant age in years")
@@ -59,3 +59,16 @@ class PredictionResponse(BaseModel):
     threshold_used: float
     top_risk_drivers: list[RiskDriver]
     latency_ms: float
+
+class FeedbackRequest(BaseModel):
+    request_id: UUID
+    actual_default: Literal[0, 1] = Field(
+        ..., description="Ground-truth outcome: 0 = paid, 1 = defaulted"
+    )
+    notes: Optional[str] = Field(None, max_length=500)
+
+
+class FeedbackResponse(BaseModel):
+    request_id: str
+    actual_default: int
+    status: Literal["recorded"]
