@@ -49,10 +49,11 @@ if submitted:
         data = resp.json()
         st.session_state["last_request_id"] = data["request_id"]
 
-        m1, m2, m3 = st.columns(3)
+        m1, m2, m3 = st.columns([1, 1, 1.6])
         m1.metric("Default Probability", f"{data['default_probability']:.2%}")
         m2.metric("Risk Tier", data["risk_tier"])
-        m3.metric("Decision", data["decision"])
+        decision_label = "REVIEW / REJECT" if data["decision"] == "REVIEW_OR_REJECT" else data["decision"]
+        m3.metric("Decision", decision_label)
         st.caption(f"Request ID: `{data['request_id']}` | Latency: `{data['latency_ms']} ms`")
 
         st.subheader("Top 3 SHAP Risk Drivers")
