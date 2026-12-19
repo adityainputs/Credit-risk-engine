@@ -44,10 +44,18 @@ if submitted:
         "cb_person_default_on_file": cb_person_default_on_file,
         "cb_person_cred_hist_length": int(cb_person_cred_hist_length),
     }
-    resp = requests.post(f"{API_URL}/predict", json=payload, timeout=65)
-    if resp.status_code == 200:
-        data = resp.json()
-        st.session_state["last_request_id"] = data["request_id"]
+    with st.spinner("Scoring application... (first request after idle can take up to 90s to wake the API)"):
+        try:
+         resp = requests.post(f"{API_URL}/predict", json=payload, timeout=120)
+        except requests.exceptions.Timeout:
+            st.warning("The backend API is waking up from sleep. Please click **Score Application** again in a few seconds.")
+            st.stop()
+        except requests.exceptions.RequestException as exc:
+            st.error(f"Could not reach the API: {exc}")
+            st.stop()
+        if resp.status_code == 200:
+            data = resp.json()
+            st.session_state["last_request_id"] = data["request_id"]
 
         m1, m2, m3 = st.columns([1, 1, 1.6])
         m1.metric("Default Probability", f"{data['default_probability']:.2%}")
